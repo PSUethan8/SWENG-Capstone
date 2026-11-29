@@ -46,6 +46,10 @@ final class TrackingViewModel: ObservableObject {
     // Processed speed and direction.
     // nil means we do not currently have a trustworthy value.
     @Published private(set) var movement: MovementMetrics = .unavailable
+    
+    // Sprint 4 - current 0-60 attempt/result.
+    @Published private(set) var accelerationRun:
+        AccelerationRun = .idle
 
     // Elapsed time and accepted distance from Sprint 2.
     @Published private(set) var sessionMetrics: SessionMetrics = .zero
@@ -59,6 +63,17 @@ final class TrackingViewModel: ObservableObject {
     // does not draw a fake path through an area where we had no reliable data.
     @Published private(set) var routeSegments: [RouteSegment] = []
 
+    // Sprint 4 - completed sessions the user chose to save locally.
+    @Published private(set) var savedSessions: [SavedSession] = []
+
+    // Lets the completed-session UI know whether this session has already
+    // been written to history so we do not create duplicates.
+    @Published private(set) var isCurrentSessionSaved = false
+
+    // Kept separate from GPS errors because a storage problem should not
+    // interrupt an active tracking session.
+    @Published private(set) var sessionHistoryError: String?
+    
     @Published private(set) var sessionStartTime: Date?
     @Published private(set) var sessionEndTime: Date?
 
@@ -75,6 +90,10 @@ final class TrackingViewModel: ObservableObject {
     // during automated testing.
     private let locationService: any LocationProviding
 
+    // Local JSON persistence used by FR-14.
+    // Keeping this behind a protocol also makes it easier to test.
+    private let sessionHistoryStore: any SessionHistoryStoring
+    
     // Injected clock lets tests control time without actually waiting.
     private let now: () -> Date
 
@@ -84,6 +103,11 @@ final class TrackingViewModel: ObservableObject {
 
     // Sprint 3 calculator for average speed, max speed, and final summary values.
     private var sessionStatisticsCalculator = SessionStatisticsCalculator()
+    
+    // Keeps the 0-60 timing logic outside the ViewModel
+    // so it can be tested independently.
+    private var accelerationTimer =
+        AccelerationTimer()
 
     private var shouldStartAfterAuthorization = false
     private var isAcquisitionSuspended = false
@@ -108,10 +132,32 @@ final class TrackingViewModel: ObservableObject {
     init(
         locationService: any LocationProviding = LocationService(),
         configuration: LocationProcessingConfiguration = .standard,
+        sessionHistoryStore: any SessionHistoryStoring = SessionHistoryStore(),
         now: @escaping () -> Date = { Date() }
     ) {
         self.locationService = locationService
+        self.sessionHistoryStore =
+            sessionHistoryStore
         self.now = now
+        
+        // Load anything the user previously saved.
+        // Newest sessions stay at the top of the history screen.
+        do {
+
+            savedSessions =
+                try sessionHistoryStore
+                    .loadSessions()
+                    .sorted {
+                        $0.endedAt > $1.endedAt
+                    }
+
+        } catch {
+
+            savedSessions = []
+
+            sessionHistoryError =
+                "Previous sessions could not be loaded."
+        }
 
         locationProcessor =
             LocationProcessor(configuration: configuration)
@@ -266,6 +312,28 @@ final class TrackingViewModel: ObservableObject {
                 "The current location authorization state is unavailable."
         }
     }
+    
+    // MARK: - Sprint 4 0-60 Performance
+
+    func armAccelerationRun() {
+
+        guard isTracking else {
+            return
+        }
+
+        accelerationTimer.arm()
+
+        accelerationRun =
+            accelerationTimer.run
+    }
+
+    func resetAccelerationRun() {
+
+        accelerationTimer.reset()
+
+        accelerationRun =
+            accelerationTimer.run
+    }
 
     func stopTracking() {
 
@@ -298,6 +366,13 @@ final class TrackingViewModel: ObservableObject {
 
         // Sprint 3 - make sure the final summary matches the frozen session values.
         refreshSessionStatistics()
+        
+        // Preserve a completed run, but invalidate an
+        // attempt that was still running when Stop was pressed.
+        accelerationTimer.endSession()
+
+        accelerationRun =
+            accelerationTimer.run
 
         // Live speed/direction no longer mean anything after the drive ends.
         movementProcessor.invalidate()
@@ -306,6 +381,100 @@ final class TrackingViewModel: ObservableObject {
         if activeErrorKind != nil {
             activeErrorKind = nil
             errorMessage = nil
+        }
+    }
+    
+    // MARK: - Sprint 4 Session History
+
+    func saveCompletedSession() {
+
+        guard hasCompletedSession,
+              !isCurrentSessionSaved,
+              let startTime =
+                sessionStartTime,
+              let endTime =
+                sessionEndTime else {
+
+            return
+        }
+
+        let savedSession =
+            SavedSession(
+                startedAt: startTime,
+                endedAt: endTime,
+                statistics:
+                    sessionStatistics,
+                routeSegments:
+                    routeSegments,
+                zeroToSixtySeconds:
+                    accelerationRun
+                        .resultSeconds
+            )
+
+        var updatedSessions =
+            savedSessions
+
+        updatedSessions.insert(
+            savedSession,
+            at: 0
+        )
+
+        do {
+
+            try sessionHistoryStore
+                .saveSessions(
+                    sessions: updatedSessions
+                )
+
+            savedSessions =
+                updatedSessions
+
+            isCurrentSessionSaved =
+                true
+
+            sessionHistoryError =
+                nil
+
+        } catch {
+
+            sessionHistoryError =
+                "This session could not be saved. Please try again."
+        }
+    }
+
+    func deleteSavedSessions(
+        at offsets: IndexSet
+    ) {
+
+        var updatedSessions =
+            savedSessions
+
+        // Work backwards so removing one index does not move
+        // the remaining indexes before we delete them.
+        for index in offsets.sorted(by: >) {
+
+            updatedSessions.remove(
+                at: index
+            )
+        }
+
+        do {
+
+            try sessionHistoryStore
+                .saveSessions(
+                    sessions: updatedSessions
+                )
+
+            savedSessions =
+                updatedSessions
+
+            sessionHistoryError =
+                nil
+
+        } catch {
+
+            sessionHistoryError =
+                "The saved session could not be deleted."
         }
     }
 
@@ -344,6 +513,11 @@ final class TrackingViewModel: ObservableObject {
         // Sprint 3 - previous route sections should never carry into a new drive.
         routeSegments.removeAll()
 
+        // The new drive has not been saved yet.
+        // Existing history stays untouched.
+        isCurrentSessionSaved = false
+        sessionHistoryError = nil
+        
         locationProcessor.reset(
             sessionStartTime: startTime
         )
@@ -360,6 +534,12 @@ final class TrackingViewModel: ObservableObject {
         // Sprint 3 - reset all summary values as well.
         sessionStatisticsCalculator.reset()
         sessionStatistics = .zero
+        
+        // A new tracking session starts with no previous 0-60 result.
+        accelerationTimer.reset()
+
+        accelerationRun =
+            accelerationTimer.run
 
         sessionStartTime = startTime
         sessionEndTime = nil
@@ -550,6 +730,16 @@ final class TrackingViewModel: ObservableObject {
             sessionStatisticsCalculator.record(
                 updatedMovement
             )
+            
+            // FR-15 only sees movement that already passed
+            // the normal GPS validation/filtering pipeline.
+            accelerationRun =
+                accelerationTimer.record(
+                    movement:
+                        updatedMovement,
+                    timestamp:
+                        result.sample.timestamp
+                )
 
             // Sprint 3 - only accepted readings are allowed onto the map.
             updateRoute(with: result)
@@ -714,6 +904,13 @@ final class TrackingViewModel: ObservableObject {
         movementProcessor.invalidate()
 
         movement = .unavailable
+        
+        // We cannot claim an accurate 0-60 time if
+        // trusted GPS continuity disappears mid-run.
+        accelerationTimer.interrupt()
+
+        accelerationRun =
+            accelerationTimer.run
     }
 
     private func suspendAcquisitionForPermission() {

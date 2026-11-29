@@ -31,6 +31,12 @@ struct ContentView: View {
                     metrics
 
                     trackingButton
+                    
+                    // Sprint 4 - saved sessions stay available between app launches.
+                    zeroToSixtyCard
+                    
+                    sessionHistoryLink
+                    
 
                     // Sprint 3 - after Stop, give the user one clean place
                     // to review the important values from the drive.
@@ -413,6 +419,161 @@ struct ContentView: View {
         )
         .accessibilityIdentifier("trackingButton")
     }
+    
+    private var zeroToSixtyCard: some View {
+
+        VStack(
+            alignment: .leading,
+            spacing: 14
+        ) {
+
+            HStack {
+
+                Label(
+                    "0–60 MPH",
+                    systemImage:
+                        "speedometer"
+                )
+                .font(.headline)
+
+                Spacer()
+
+                Text(
+                    accelerationStatusText
+                )
+                .font(.caption)
+                .fontWeight(.semibold)
+                .foregroundStyle(
+                    accelerationStatusColor
+                )
+            }
+
+            Divider()
+
+            Text(
+                accelerationDisplayText
+            )
+            .font(.system(
+                size: 34,
+                weight: .bold,
+                design: .rounded
+            ))
+            .monospacedDigit()
+
+            Text(
+                accelerationGuidance
+            )
+            .font(.subheadline)
+            .foregroundStyle(.secondary)
+            .fixedSize(
+                horizontal: false,
+                vertical: true
+            )
+
+            Button {
+
+                handleAccelerationButton()
+
+            } label: {
+
+                Label(
+                    accelerationButtonTitle,
+                    systemImage:
+                        accelerationButtonIcon
+                )
+                .frame(
+                    maxWidth: .infinity
+                )
+            }
+            .buttonStyle(
+                .borderedProminent
+            )
+            .disabled(
+                !tracking.isTracking
+            )
+
+            Text(
+                "Only use performance timing where it is safe and legal to do so."
+            )
+            .font(.caption2)
+            .foregroundStyle(.secondary)
+        }
+        .padding()
+        .frame(
+            maxWidth: .infinity,
+            alignment: .leading
+        )
+        .background(.background)
+        .clipShape(
+            RoundedRectangle(
+                cornerRadius: 20
+            )
+        )
+        .accessibilityIdentifier(
+            "zeroToSixtyCard"
+        )
+    }
+    
+    // MARK: - Sprint 4 Session History
+
+    private var sessionHistoryLink: some View {
+
+        NavigationLink {
+
+            SessionHistoryView()
+
+        } label: {
+
+            HStack(spacing: 12) {
+
+                Image(
+                    systemName:
+                        "clock.arrow.circlepath"
+                )
+                .font(.title3)
+                .foregroundStyle(.blue)
+
+                VStack(
+                    alignment: .leading,
+                    spacing: 3
+                ) {
+
+                    Text("Session History")
+                        .fontWeight(.semibold)
+
+                    Text(historyCountText)
+                        .font(.caption)
+                        .foregroundStyle(
+                            .secondary
+                        )
+                }
+
+                Spacer()
+
+                Image(
+                    systemName:
+                        "chevron.right"
+                )
+                .font(.caption)
+                .foregroundStyle(.tertiary)
+            }
+            .padding()
+            .frame(
+                maxWidth: .infinity,
+                alignment: .leading
+            )
+            .background(.background)
+            .clipShape(
+                RoundedRectangle(
+                    cornerRadius: 18
+                )
+            )
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier(
+            "sessionHistoryLink"
+        )
+    }
 
     // MARK: - Sprint 3 Session Summary
 
@@ -471,7 +632,23 @@ struct ContentView: View {
                 value:
                     maximumSpeedText
             )
+            
+            if let result =
+                tracking
+                    .accelerationRun
+                    .resultSeconds {
 
+                summaryRow(
+                    title: "0–60 MPH",
+                    value:
+                        String(
+                            format:
+                                "%.2f sec",
+                            result
+                        )
+                )
+            }
+            
             summaryRow(
                 title: "Accepted Samples",
                 value:
@@ -483,6 +660,45 @@ struct ContentView: View {
                 value:
                     "\(statistics.rejectedSampleCount)"
             )
+            
+            Divider()
+
+            Button {
+
+                tracking.saveCompletedSession()
+
+            } label: {
+
+                Label(
+                    tracking.isCurrentSessionSaved
+                    ? "Session Saved"
+                    : "Save Session",
+                    systemImage:
+                        tracking.isCurrentSessionSaved
+                        ? "checkmark.circle.fill"
+                        : "square.and.arrow.down"
+                )
+                .frame(
+                    maxWidth: .infinity
+                )
+            }
+            .buttonStyle(
+                .borderedProminent
+            )
+            .disabled(
+                tracking.isCurrentSessionSaved
+            )
+            .accessibilityIdentifier(
+                "saveSessionButton"
+            )
+
+            if let historyError =
+                tracking.sessionHistoryError {
+
+                Text(historyError)
+                    .font(.footnote)
+                    .foregroundStyle(.red)
+            }
         }
         .padding()
         .frame(
@@ -859,6 +1075,19 @@ struct ContentView: View {
             accuracy
         )
     }
+    
+    private var historyCountText: String {
+
+        let count =
+            tracking.savedSessions.count
+
+        let word =
+            count == 1
+            ? "session"
+            : "sessions"
+
+        return "(count) saved (word)"
+    }
 
     private var maximumSpeedText: String {
 
@@ -952,6 +1181,199 @@ struct ContentView: View {
 
         return
             "\(formattedDuration(age)) ago"
+    }
+    
+    // MARK: - Sprint 4 0-60 Helpers
+
+    private var accelerationStatusText: String {
+
+        switch tracking.accelerationRun.status {
+
+        case .idle:
+            return "Not Armed"
+
+        case .waitingForStop:
+            return "Waiting for Stop"
+
+        case .ready:
+            return "Ready"
+
+        case .running:
+            return "Running"
+
+        case .completed:
+            return "Complete"
+
+        case .interrupted:
+            return "Interrupted"
+        }
+    }
+
+
+    private var accelerationStatusColor: Color {
+
+        switch tracking.accelerationRun.status {
+
+        case .idle:
+            return .secondary
+
+        case .waitingForStop:
+            return .orange
+
+        case .ready:
+            return .green
+
+        case .running:
+            return .blue
+
+        case .completed:
+            return .green
+
+        case .interrupted:
+            return .red
+        }
+    }
+
+
+    private var accelerationDisplayText: String {
+
+        let run =
+            tracking.accelerationRun
+
+        switch run.status {
+
+        case .ready:
+            return "READY"
+
+        case .running:
+            return String(
+                format: "%.2f sec",
+                run.elapsedSeconds
+            )
+
+        case .completed:
+
+            guard let result =
+                    run.resultSeconds else {
+
+                return "--"
+            }
+
+            return String(
+                format: "%.2f sec",
+                result
+            )
+
+        case .idle,
+             .waitingForStop,
+             .interrupted:
+
+            return "--"
+        }
+    }
+
+
+    private var accelerationGuidance: String {
+
+        if !tracking.isTracking &&
+            tracking.accelerationRun.status != .completed {
+
+            return
+                "Start a tracking session before arming the 0–60 timer."
+        }
+
+        switch tracking.accelerationRun.status {
+
+        case .idle:
+
+            return
+                "Arm the timer when you are ready to begin a 0–60 attempt."
+
+        case .waitingForStop:
+
+            return
+                "Slow to 2 MPH or less so Gridline can confirm the vehicle is stopped."
+
+        case .ready:
+
+            return
+                "Ready. Gridline will begin timing when trusted speed starts increasing."
+
+        case .running:
+
+            return
+                "Timing the run using trusted GPS speed readings."
+
+        case .completed:
+
+            return
+                "The 60 MPH crossing was estimated between the final two trusted speed samples."
+
+        case .interrupted:
+
+            return
+                "GPS continuity was lost during the attempt. Arm the timer again to retry."
+        }
+    }
+
+
+    private var accelerationButtonTitle: String {
+
+        switch tracking.accelerationRun.status {
+
+        case .idle:
+            return "Arm 0–60"
+
+        case .waitingForStop,
+             .ready,
+             .running:
+
+            return "Cancel Attempt"
+
+        case .completed:
+            return "New Attempt"
+
+        case .interrupted:
+            return "Retry"
+        }
+    }
+
+
+    private var accelerationButtonIcon: String {
+
+        switch tracking.accelerationRun.status {
+
+        case .waitingForStop,
+             .ready,
+             .running:
+
+            return "xmark"
+
+        case .idle,
+             .completed,
+             .interrupted:
+
+            return "flag.checkered"
+        }
+    }
+
+
+    private func handleAccelerationButton() {
+
+        switch tracking.accelerationRun.status {
+
+        case .idle,
+             .completed,
+             .interrupted:
+
+            tracking.armAccelerationRun()
+
+        case .waitingForStop,
+             .ready,
+             .running:
+
+            tracking.resetAccelerationRun()
+        }
     }
 
     private var authorizationDescription: String {
